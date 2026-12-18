@@ -1,0 +1,25 @@
+[Unit]
+Description=Phoenix TCP link
+Wants=network-online.target
+After=network-online.target wg-quick@phx0.service
+StartLimitIntervalSec=0
+
+[Service]
+User=phoenix
+Group=phoenix
+WorkingDirectory=/etc/phoenix
+EnvironmentFile=/etc/phoenix/settings
+EnvironmentFile=/etc/phoenix/alerts
+ExecStart=/usr/local/bin/phoenix-core
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
