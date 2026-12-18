@@ -19,31 +19,57 @@ PY
 }
 restart(){ systemctl enable phoenix; systemctl restart phoenix; sleep 1; systemctl status phoenix --no-pager -n 5; }
 setup(){
- echo 'Paste the OTHER server public certificate (one line)'
- read -r cert
- echo "$cert" | base64 -d > peer.tmp
- openssl x509 -in peer.tmp -noout -fingerprint -sha256 -checkend 0
- if cmp -s cert.pem peer.tmp; then echo 'This is your own cert';exit 1;fi
- read -rp 'Service TCP ports, space separated (1024-65535): ' ports
- read -ra list <<< "$ports";valid port "${list[@]}"
- echo "ROLE=$1" > new
- echo "PORTS='${list[*]}'" >> new
- if [[ $1 == entry ]];then
- read -rp 'Exit IPv4:port paths separated by spaces: ' paths
- read -ra list <<< "$paths";valid endpoint "${list[@]}"
- read -rp 'Entry bind IPv4 [127.0.0.1]: ' bind
- bind=${bind:-127.0.0.1}; valid ip "$bind"
- read -rp "Use automatic speed samples every 30 min? 8 MiB/path each time [y/N]: " auto
- if [[ $auto == y ]];then echo AUTO_BENCH=yes >> new;fi
- echo "BIND=$bind" >> new
- echo "PATHS='${list[*]}'" >> new
- else
- read -rp 'Tunnel listen port [18443]: ' p
- p=${p:-18443};valid port "$p"
- echo "LISTEN=0.0.0.0:$p" >> new
+ local role=$1 reuse=n p=18443
+ if [[ -s peer.pem ]];then
+  read -rp 'Keep existing peer certificate? [Y/n] ' reuse
+  reuse=${reuse:-y}
  fi
- chgrp phoenix peer.tmp;chmod 640 peer.tmp
- mv peer.tmp peer.pem; mv new settings;restart
+ if [[ $role == exit || $reuse != n ]];then
+  read -rp 'Service TCP ports [29985]: ' ports
+  read -ra list <<< "${ports:-29985}";valid port "${list[@]}"
+  ports="${list[*]}"
+ fi
+ if [[ $role == exit ]];then
+  read -rp 'Tunnel TCP port [18443]: ' p
+  p=${p:-18443};valid port "$p"
+  if [[ " $ports " == *" $p "* ]];then echo 'Choose a different tunnel port';exit 1;fi
+ elif [[ $reuse == n ]];then
+  read -rp 'Exit IPv4 or IPv4:port [port 18443]: ' paths
+  [[ $paths == *:* ]] || paths="$paths:18443"
+  valid endpoint "$paths";p=${paths##*:}
+ else
+  read -rp 'Exit IPv4:port paths separated by spaces: ' paths
+  read -ra list <<< "$paths";valid endpoint "${list[@]}"
+ fi
+ if [[ $role == entry ]];then
+  read -rp 'Bind IPv4 [127.0.0.1 local only, 0.0.0.0 public]: ' bind
+  bind=${bind:-127.0.0.1};valid ip "$bind"
+ fi
+ if [[ $reuse == n ]];then
+  rm -f peer.tmp ports.tmp
+  if [[ $role == exit ]];then
+   echo "Open TCP $p from the entry IP. On entry run: phoenix 3"
+   python3 /usr/local/bin/phoenix-pair.py exit "$p" "$ports"
+  else
+   python3 /usr/local/bin/phoenix-pair.py entry "$p" "${paths%:*}"
+   ports=$(cat ports.tmp);rm -f ports.tmp
+   read -ra list <<< "$ports";valid port "${list[@]}"
+  fi
+  chgrp phoenix peer.tmp;chmod 640 peer.tmp
+  mv peer.tmp peer.pem
+ fi
+ echo "ROLE=$role" > new
+ echo "PORTS='$ports'" >> new
+ if [[ $role == entry ]];then
+  echo "BIND=$bind" >> new
+  echo "PATHS='$paths'" >> new
+  if grep -qs '^AUTO_BENCH=yes' settings;then echo AUTO_BENCH=yes >> new;fi
+ else
+  echo "LISTEN=0.0.0.0:$p" >> new
+ fi
+ mv new settings
+ echo "Peer configured | $role | TCP $ports"
+ restart
 }
 wire(){
  command -v wg >/dev/null || { echo 'apt install wireguard-tools';exit 1; }
@@ -74,14 +100,55 @@ PersistentKeepalive = 25
 WG
  systemctl enable --now wg-quick@phx0
 }
-echo 'Phoenix Manager 0.1'
-echo '1 Public certificate | 2 Exit setup | 3 Entry setup | 4 WireGuard'
-echo '5 Add port | 6 Remove port | 7 Live monitor | 8 Speed test'
-echo '9 Health | 10 Restart | 11 Telegram | 12 Update | 13 Uninstall | 14 Stop'
-choice=${1:-}
-[[ -n $choice ]] || read -rp '> ' choice
+menu(){
+ local state role=unpaired ports=- color='' reset=''
+ state=$(systemctl is-active phoenix 2>/dev/null || true)
+ if [[ -f settings ]];then
+  role=$(sed -n 's/^ROLE=//p' settings)
+  ports=$(sed -n "s/^PORTS='\(.*\)'/\1/p" settings)
+ fi
+ if [[ -t 1 && -z ${NO_COLOR:-} ]];then color=$'\033[1;36m';reset=$'\033[0m';fi
+ printf '\n%sPHOENIX  /  0.2%s     %s  |  %s\nTCP ports   %s\n' "$color" "$reset" "$role" "$state" "$ports"
+ printf '\n%sPAIR SERVERS%s\n' "$color" "$reset"
+ echo '  2   Exit  / Foreign   - create code first'
+ echo '  3   Entry / Iran      - join with code'
+ echo '  1   Certificate fingerprint'
+ echo '  4   WireGuard link'
+ printf '\n%sPORTS & DIAGNOSTICS%s\n' "$color" "$reset"
+ echo '  5   Add port'
+ echo '  6   Remove port'
+ echo '  7   Live logs'
+ echo '  8   Speed test'
+ echo '  9   Health check'
+ printf '\n%sMANAGE%s\n' "$color" "$reset"
+ echo ' 10   Restart'
+ echo ' 11   Telegram alerts'
+ echo ' 12   Update'
+ echo ' 13   Uninstall'
+ echo ' 14   Stop'
+ echo ' 15   Automatic speed samples'
+ echo '  0   Quit'
+}
+if [[ $# == 0 ]];then
+ while true;do
+  menu
+  read -rp 'Select > ' choice || exit 0
+  [[ $choice != 0 ]] || exit 0
+  [[ $choice =~ ^([1-9]|1[0-5])$ ]] || continue
+  /usr/local/bin/phoenix "$choice" || echo 'Action failed. Check the message above.'
+  if [[ ! -x /usr/local/bin/phoenix || $choice == 12 ]];then exit 0;fi
+  read -rp 'Enter = menu  |  q = quit > ' again || exit 0
+  [[ $again != q ]] || exit 0
+ done
+fi
+choice=$1
 case $choice in
-1) openssl x509 -in cert.pem -noout -fingerprint -sha256; base64 -w0 cert.pem;echo;;
+1) openssl x509 -in cert.pem -noout -fingerprint -sha256 -enddate;;
+15) grep -qs '^ROLE=entry' settings || { echo 'Run on a paired entry';exit 1; }
+ read -rp '8 MiB per path every 30 min. Enable and restart? [y/N] ' auto
+ sed -i '/^AUTO_BENCH=/d' settings
+ if [[ $auto == y ]];then echo AUTO_BENCH=yes >> settings;fi
+ restart;;
 2) setup exit;;
 3) setup entry;;
 4) wire;;
@@ -106,7 +173,7 @@ case $choice in
  [[ $yes == REMOVE ]] || exit 1
  systemctl disable --now phoenix
  if [[ -f /etc/wireguard/phx0.conf && -f /etc/wireguard/phx0.key ]];then systemctl disable --now wg-quick@phx0;fi
- rm -f /etc/systemd/system/phoenix.service /usr/local/bin/phoenix-core /usr/local/bin/phoenix
+ rm -f /usr/local/bin/phoenix-pair.py /etc/systemd/system/phoenix.service /usr/local/bin/phoenix-core /usr/local/bin/phoenix
  systemctl daemon-reload;;
 14) systemctl disable --now phoenix;;
 *) exit 1;;

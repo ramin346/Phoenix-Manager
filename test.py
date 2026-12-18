@@ -1,5 +1,5 @@
 """Loopback integration tests; no privileges or Internet required."""
-import tempfile,subprocess as sp,os,socket,time,shutil,contextlib,ssl,struct
+import tempfile,subprocess as sp,os,socket,time,contextlib,ssl,struct
 from pathlib import Path
 
 def listener():
@@ -35,8 +35,25 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
  for role in ('entry','exit','invalid'):
   (root/role).mkdir()
   sp.run('openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -x509 -days 1 -subj /CN=phoenix.local -addext subjectAltName=DNS:phoenix.local -addext basicConstraints=critical,CA:FALSE -keyout key.pem -out cert.pem'.split(),cwd=root/role,check=True)
+ pair=Path('pair.py').resolve()
+ hostport=port()
+ with sp.Popen(['python3',pair,'exit',str(hostport),'29985 30000'],cwd=root/'exit',stdout=sp.PIPE,text=True) as offer:
+  try:
+   offer.stdout.readline()
+   code=offer.stdout.readline().strip()
+   assert code.startswith("PHX-")
+   bad=code[:30]+('a' if code[30]!='a' else 'b')+code[31:]
+   sp.run(['python3',pair,'entry',str(hostport),'127.0.0.1'],cwd=root/'entry',
+          input=f'invalid\n{bad}\n{code}{code}\n',text=True,timeout=8,check=True)
+   assert offer.wait(timeout=3)==0
+  finally:
+   if offer.poll() is None: offer.kill()
  for a,b in [('entry','exit'),('exit','entry')]:
-  shutil.copy(root/a/'cert.pem',root/b/'peer.pem')
+  temp=root/a/'peer.tmp'
+  assert temp.read_bytes()==(root/b/'cert.pem').read_bytes()
+  temp.rename(root/a/'peer.pem')
+ assert (root/'entry/ports.tmp').read_text()=='29985 30000'
+ print('PASS pairing, bad token rejection and duplicate paste')
  backend=stack.enter_context(listener())
  front=backend.getsockname()[1]
  # Entry uses another loopback address to emulate separate hosts.

@@ -8,6 +8,7 @@ go build -buildvcs=false -trimpath -o /usr/local/bin/phoenix-core.new .
 chmod 755 /usr/local/bin/phoenix-core.new
 mv /usr/local/bin/phoenix-core.new /usr/local/bin/phoenix-core
 install -m755 manager.sh /usr/local/bin/phoenix
+install -m644 pair.py /usr/local/bin/phoenix-pair.py
 install -m644 phoenix.service /etc/systemd/system/
 id phoenix >/dev/null 2>&1 || useradd --system -M -d /nonexistent -s /usr/sbin/nologin phoenix
 install -d -m750 -o root -g phoenix /etc/phoenix
