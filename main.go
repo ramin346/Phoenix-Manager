@@ -211,7 +211,16 @@ func choose(rs []*route, skip map[*route]bool) *route {
 	}
 	return best
 }
-func forward(c net.Conn, p uint16, rs []*route) {
+func forward(c net.Conn, p uint16, rs []*route, version string) {
+	var header []byte
+	if version != "off" {
+		var err error
+		header, err = proxyHeader(version, c.RemoteAddr().(*net.TCPAddr), c.LocalAddr().(*net.TCPAddr))
+		if err != nil {
+			log.Print(err)
+			return
+		}
+	}
 	tried := map[*route]bool{}
 	for len(tried) < len(rs) {
 		r := choose(rs, tried)
@@ -222,6 +231,14 @@ func forward(c net.Conn, p uint16, rs []*route) {
 			continue
 		}
 		defer b.Close()
+		if len(header) > 0 {
+			b.SetWriteDeadline(time.Now().Add(timeout))
+			if _, err := b.Write(header); err != nil {
+				log.Printf("port %d PROXY write: %v", p, err)
+				return
+			}
+			b.SetWriteDeadline(time.Time{})
+		}
 		r.active.Add(1)
 		defer r.active.Add(-1)
 		bridge(c, b)
@@ -333,8 +350,15 @@ func main() {
 		if e != nil {
 			log.Fatal(e)
 		}
-		log.Print("listening ", l.Addr())
-		go func() { serve(l, func(c net.Conn) { forward(c, p, rs) }); log.Fatal("entry listener stopped") }()
+		version := os.Getenv(fmt.Sprintf("PROXY_%d", p))
+		if version == "" {
+			version = "off"
+		}
+		if version != "off" && version != "v1" && version != "v2" {
+			log.Fatal("invalid proxy setting for ", p)
+		}
+		log.Printf("listening %s proxy=%s", l.Addr(), version)
+		go func() { serve(l, func(c net.Conn) { forward(c, p, rs, version) }); log.Fatal("entry listener stopped") }()
 	}
 	select {}
 }

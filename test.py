@@ -19,11 +19,19 @@ def start(role,**env):
  time.sleep(.25)
  assert proc.poll() is None
  return proc
-def exchange():
+def exchange(mode='off'):
  with connect(front) as client:
   client.sendall(b'ping')
   with backend.accept()[0] as server:
    server.settimeout(3)
+   ip,src=client.getsockname()
+   dest,_=client.getpeername()
+   if mode=='v1':
+    header=f'PROXY TCP4 {ip} {dest} {src} {front}\r\n'.encode()
+   if mode=='v2':
+    header=b'\r\n\r\n\0\r\nQUIT\n'+struct.pack('!BBH4s4sHH',33,17,12,socket.inet_aton(ip),socket.inet_aton(dest),src,front)
+   if mode!='off':
+    assert server.recv(len(header),socket.MSG_WAITALL)==header
    assert server.recv(4,socket.MSG_WAITALL)==b'ping'
    server.sendall(b'pong')
    assert client.recv(4,socket.MSG_WAITALL)==b'pong'
@@ -61,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
  def relay(p):return start('exit',LISTEN=f'127.0.0.1:{p}',PORTS=str(front))
  first=relay(p1)
  env=dict(PORTS=str(front),BIND='127.0.0.2',PATHS=f'127.0.0.1:{p1} 127.0.0.1:{p2}')
- start('entry',**env)
+ entry=start('entry',**env)
  def connect(p):return socket.create_connection(('127.0.0.2',p),3)
  exchange()
  second=relay(p2)
@@ -80,3 +88,9 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
    except (ssl.SSLError,ConnectionResetError):
     if who=='entry':raise
  print('PASS reject unknown peer and disallowed port')
+
+ for mode in ('v1','v2','off'):
+  entry.terminate();entry.wait()
+  entry=start('entry',**env,**{f'PROXY_{front}':mode})
+  exchange(mode)
+  print('PASS PROXY',mode,'with payload and reply')
