@@ -1,0 +1,7 @@
+/Phoenix-Manager
+*.pem
+*.key
+.env
+alerts
+settings
+__pycache__/
